@@ -190,10 +190,18 @@ def find_android_modules(project: Path) -> list[AndroidModule]:
         text = safe_read_text(gradle_file)
         if text is None:
             continue
-        if re.search(r"com\.android\.(application|library|test|dynamic-feature)", text):
+        if is_android_module_gradle(text):
             modules.append(AndroidModule(gradle_file.parent, gradle_file, text))
     modules.sort(key=lambda module: str(module.root))
     return modules
+
+
+def is_android_module_gradle(text: str) -> bool:
+    has_android_block = re.search(r"\bandroid\s*\{", text) is not None
+    has_direct_android_plugin = re.search(r"com\.android\.(application|library|test|dynamic-feature)", text) is not None
+    has_android_plugin_alias = re.search(r"\balias\s*\([^)]*\bandroid[.\w-]*(application|library|test|dynamic[-.]?feature)?[^)]*\)", text) is not None
+    has_android_identity = re.search(r"\b(namespace|applicationId)\s*(=|\s+)", text) is not None
+    return has_android_block and (has_direct_android_plugin or has_android_plugin_alias or has_android_identity)
 
 
 def extract_gradle_value(text: str, key: str) -> list[str]:

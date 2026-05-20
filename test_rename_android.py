@@ -29,6 +29,19 @@ android {
         self.assertIn("namespace 'com.new.app'", after)
         self.assertIn('applicationId = "com.new.app"', after)
 
+    def test_detects_version_catalog_android_plugin_alias(self):
+        text = """
+plugins {
+    alias(libs.plugins.android.application)
+}
+
+android {
+    namespace = "com.old.app"
+}
+"""
+        self.assertTrue(tool.is_android_module_gradle(text))
+        self.assertFalse(tool.is_android_module_gradle("plugins { alias(libs.plugins.android.application) apply false }"))
+
     def test_manifest_replacement(self):
         text = '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.old.app"><application android:name="com.old.app.App"/></manifest>'
         after = tool.replace_manifest_package(text, "com.old.app", "com.new.app")
