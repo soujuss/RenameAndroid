@@ -263,21 +263,34 @@ def choose_old_package(candidates: dict[str, set[str]]) -> str:
         if len(values) == 1:
             return next(iter(values))
         if len(values) > 1:
-            formatted = ", ".join(sorted(values))
-            raise RenameError(f"Multiple {source} candidates found: {formatted}. Pass --old-package.")
+            prefix_candidate = choose_prefix_candidate(values)
+            if prefix_candidate:
+                return prefix_candidate
     raise RenameError("Unable to infer old package name. Pass --old-package.")
+
+
+def choose_prefix_candidate(values: set[str]) -> str | None:
+    candidates = sorted(values, key=lambda value: (value.count("."), len(value), value))
+    for candidate in candidates:
+        if all(is_same_or_child_package(value, candidate) for value in values):
+            return candidate
+    return None
+
+
+def is_same_or_child_package(value: str, package: str) -> bool:
+    return value == package or value.startswith(f"{package}.")
 
 
 def replace_gradle_package(text: str, old: str, new: str) -> str:
     def replace_key(source: str, key: str) -> str:
         patterns = [
             (
-                rf"(\b{re.escape(key)}\s*=\s*['\"]){re.escape(old)}(['\"])",
-                rf"\g<1>{new}\2",
+                rf"(\b{re.escape(key)}\s*=\s*['\"]){re.escape(old)}((?:\.[A-Za-z_][A-Za-z0-9_]*)*)(['\"])",
+                rf"\g<1>{new}\2\3",
             ),
             (
-                rf"(\b{re.escape(key)}\s+['\"]){re.escape(old)}(['\"])",
-                rf"\g<1>{new}\2",
+                rf"(\b{re.escape(key)}\s+['\"]){re.escape(old)}((?:\.[A-Za-z_][A-Za-z0-9_]*)*)(['\"])",
+                rf"\g<1>{new}\2\3",
             ),
         ]
         for pattern, replacement in patterns:

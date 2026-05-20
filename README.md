@@ -35,6 +35,8 @@ python rename_android.py --project C:\path\to\AndroidProject --old-package com.o
 
 If multiple high-confidence candidates are found, the tool stops and asks you to pass `--old-package`.
 
+For multi-module projects, if module namespaces share a clear root package, the tool uses that root package automatically. For example, `com.example.app`, `com.example.app.core.ui`, and `com.example.app.feature.home` resolve to `com.example.app`.
+
 ## What It Changes
 
 - Gradle `namespace` and `applicationId`

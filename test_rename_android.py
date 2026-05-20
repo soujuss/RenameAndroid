@@ -29,6 +29,19 @@ android {
         self.assertIn("namespace 'com.new.app'", after)
         self.assertIn('applicationId = "com.new.app"', after)
 
+    def test_gradle_replacement_updates_child_namespace_prefix(self):
+        text = """
+android {
+    namespace = "com.old.app.core.ui"
+    defaultConfig {
+        applicationId = "com.old.app"
+    }
+}
+"""
+        after = tool.replace_gradle_package(text, "com.old.app", "com.renamed.app")
+        self.assertIn('namespace = "com.renamed.app.core.ui"', after)
+        self.assertIn('applicationId = "com.renamed.app"', after)
+
     def test_detects_version_catalog_android_plugin_alias(self):
         text = """
 plugins {
@@ -128,6 +141,20 @@ val name = "com.old.app.Feature"
         candidates = tool.collect_package_candidates(modules)
         with self.assertRaises(tool.RenameError):
             tool.choose_old_package(candidates)
+
+    def test_infers_shared_root_from_multi_module_namespaces(self):
+        candidates = {
+            "namespace": {
+                "com.sword.atlas",
+                "com.sword.atlas.core.common",
+                "com.sword.atlas.core.network",
+                "com.sword.atlas.feature.template",
+            },
+            "applicationId": set(),
+            "manifest package": set(),
+            "source path": set(),
+        }
+        self.assertEqual(tool.choose_old_package(candidates), "com.sword.atlas")
 
 
 if __name__ == "__main__":

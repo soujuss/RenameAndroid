@@ -33,6 +33,8 @@ python rename_android.py --project C:\path\to\AndroidProject --old-package com.o
 
 如果识别到多个高可信候选值，工具会停止，并提示你手动传入 `--old-package`。
 
+对于多模块项目，如果多个模块的 `namespace` 共享明确的根包名，工具会自动使用这个根包名。例如 `com.example.app`、`com.example.app.core.ui`、`com.example.app.feature.home` 会识别为 `com.example.app`。
+
 ## 会修改什么
 
 - Gradle 里的 `namespace` 和 `applicationId`
