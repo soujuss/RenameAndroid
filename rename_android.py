@@ -299,6 +299,10 @@ def replace_manifest_package(text: str, old: str, new: str) -> str:
     return replace_qualified_package_refs(text, old, new)
 
 
+def replace_resource_xml_package_refs(text: str, old: str, new: str) -> str:
+    return replace_qualified_package_refs(text, old, new)
+
+
 def replace_source_package_refs(text: str, old: str, new: str) -> str:
     text = re.sub(rf"(^\s*package\s+){re.escape(old)}(\b)", rf"\g<1>{new}\2", text, flags=re.MULTILINE)
     text = re.sub(rf"(^\s*import\s+){re.escape(old)}(\.)", rf"\g<1>{new}\2", text, flags=re.MULTILINE)
@@ -331,6 +335,17 @@ def build_file_changes(modules: list[AndroidModule], old: str, new: str) -> tupl
                     after = replace_manifest_package(text, old, new)
                     if after != text:
                         changes.append(FileChange(manifest, text, after))
+
+            res_root = source_set / "res"
+            if res_root.is_dir():
+                for resource_xml in iter_files(res_root, suffixes={".xml"}):
+                    text = safe_read_text(resource_xml)
+                    if text is None:
+                        skipped.append(f"Skipped non-UTF-8 resource XML: {resource_xml}")
+                        continue
+                    after = replace_resource_xml_package_refs(text, old, new)
+                    if after != text:
+                        changes.append(FileChange(resource_xml, text, after))
 
             for language in ("java", "kotlin"):
                 source_root = source_set / language

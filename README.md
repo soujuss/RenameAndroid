@@ -39,6 +39,7 @@ If multiple high-confidence candidates are found, the tool stops and asks you to
 
 - Gradle `namespace` and `applicationId`
 - Manifest `package` and explicit fully-qualified old package references
+- Android resource XML fully-qualified custom view and class references
 - Java/Kotlin `package` declarations, `import` statements, and fully-qualified old package references
 - Source directories under `src/*/java` and `src/*/kotlin`
 
@@ -94,3 +95,10 @@ python -m py_compile rename_android.py test_rename_android.py
    ```
 
 5. Review `git diff` in the Android project before committing.
+
+6. If the Android project uses code generators such as Hilt, KSP, Room, or kapt, run a clean build after renaming so generated sources are rebuilt with the new package:
+
+   ```bash
+   ./gradlew clean
+   ./gradlew assembleDebug
+   ```

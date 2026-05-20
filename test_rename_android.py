@@ -48,6 +48,19 @@ android {
         self.assertIn('package="com.new.app"', after)
         self.assertIn('android:name="com.new.app.App"', after)
 
+    def test_resource_xml_custom_view_replacement(self):
+        text = """
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+    <com.old.app.core.ui.widget.AppToolbar
+        android:id="@+id/toolbar" />
+    <fragment
+        android:name="com.old.app.feature.home.ui.HomeFragment" />
+</LinearLayout>
+"""
+        after = tool.replace_resource_xml_package_refs(text, "com.old.app", "com.renamed.app")
+        self.assertIn("<com.renamed.app.core.ui.widget.AppToolbar", after)
+        self.assertIn('android:name="com.renamed.app.feature.home.ui.HomeFragment"', after)
+
     def test_source_replacement(self):
         text = """
 package com.old.app
@@ -90,6 +103,12 @@ val name = "com.old.app.Feature"
             )
             manifest = app / "src" / "main" / "AndroidManifest.xml"
             manifest.write_text('<manifest package="com.old.app"/>', encoding="utf-8")
+            layout = app / "src" / "main" / "res" / "layout"
+            layout.mkdir(parents=True)
+            (layout / "activity_main.xml").write_text(
+                "<com.old.app.app.core.ui.widget.AppToolbar />",
+                encoding="utf-8",
+            )
             (source / "MainActivity.kt").write_text("package com.old.app\n", encoding="utf-8")
 
             plan = tool.build_plan(root, None, "com.renamed.app")
@@ -97,7 +116,10 @@ val name = "com.old.app.Feature"
             self.assertEqual(plan.old_package, "com.old.app")
             self.assertEqual(len(plan.modules), 1)
             self.assertEqual(len(plan.dir_moves), 1)
-            self.assertEqual({p.path.name for p in plan.file_changes}, {"build.gradle.kts", "AndroidManifest.xml", "MainActivity.kt"})
+            self.assertEqual(
+                {p.path.name for p in plan.file_changes},
+                {"build.gradle.kts", "AndroidManifest.xml", "activity_main.xml", "MainActivity.kt"},
+            )
 
     def test_ambiguous_old_package_stops(self):
         modules = [

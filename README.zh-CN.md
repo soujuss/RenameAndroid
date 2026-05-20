@@ -37,6 +37,7 @@ python rename_android.py --project C:\path\to\AndroidProject --old-package com.o
 
 - Gradle 里的 `namespace` 和 `applicationId`
 - Manifest 里的 `package` 和明确的完整旧包名引用
+- Android 资源 XML 里的完整自定义 View 和 class 引用
 - Java/Kotlin 源文件里的 `package` 声明、`import` 语句和完整旧包名引用
 - `src/*/java` 和 `src/*/kotlin` 下的源码包目录
 
@@ -93,3 +94,10 @@ python -m py_compile rename_android.py test_rename_android.py
    ```
 
 5. 在 Android 项目里检查 `git diff`，确认只有预期的包名相关改动。
+
+6. 如果项目使用 Hilt、KSP、Room、kapt 等代码生成工具，改完包名后建议先执行一次 clean，再重新构建，避免旧包名的生成代码或缓存影响编译：
+
+   ```bash
+   ./gradlew clean
+   ./gradlew assembleDebug
+   ```
