@@ -76,8 +76,26 @@ python -m unittest -v
 运行语法检查：
 
 ```bash
-python -m py_compile rename_android.py test_rename_android.py
+python -m py_compile rename_android.py cleanup_empty_dirs.py test_rename_android.py test_cleanup_empty_dirs.py
 ```
+
+## 清理空目录
+
+Git 不跟踪空目录。如果执行包名修改后又用 Git 回退，改名过程中创建的新包路径空文件夹可能仍然留在磁盘上。
+
+使用独立清理工具先预览将删除的 Java/Kotlin 源码空目录：
+
+```bash
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject
+```
+
+确认后再删除：
+
+```bash
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject --apply
+```
+
+清理工具只扫描 Android 模块下的 `src/*/java` 和 `src/*/kotlin`。它不会处理 `res`、`build`、`.gradle`、`.idea` 或项目里的其他目录。如果某个空目录需要保留，可以在里面放 `.gitkeep` 或任意文件。
 
 ## 推荐流程
 
@@ -103,3 +121,5 @@ python -m py_compile rename_android.py test_rename_android.py
    ./gradlew clean
    ./gradlew assembleDebug
    ```
+
+7. 如果回退包名修改后残留空包目录，使用 `cleanup_empty_dirs.py` 清理，不要手动大范围删除目录。

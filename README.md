@@ -77,8 +77,26 @@ python -m unittest -v
 Run a syntax check:
 
 ```bash
-python -m py_compile rename_android.py test_rename_android.py
+python -m py_compile rename_android.py cleanup_empty_dirs.py test_rename_android.py test_cleanup_empty_dirs.py
 ```
+
+## Cleaning Empty Directories
+
+Git does not track empty directories. If you apply a package rename and later roll it back with Git, empty package folders created during the rename can remain on disk.
+
+Use the standalone cleanup tool to preview empty Java/Kotlin source directories:
+
+```bash
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject
+```
+
+Delete the reported empty directories:
+
+```bash
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject --apply
+```
+
+The cleanup tool only scans `src/*/java` and `src/*/kotlin` under Android modules. It does not touch `res`, `build`, `.gradle`, `.idea`, or unrelated project directories. To keep an empty directory, place a file such as `.gitkeep` inside it.
 
 ## Typical Workflow
 
@@ -104,3 +122,5 @@ python -m py_compile rename_android.py test_rename_android.py
    ./gradlew clean
    ./gradlew assembleDebug
    ```
+
+7. If you roll back the rename and empty package directories remain, use `cleanup_empty_dirs.py` instead of manually deleting broad directory ranges.
