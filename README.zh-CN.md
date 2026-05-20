@@ -1,0 +1,95 @@
+# RenameAndroid
+
+安全地修改 Gradle Android 项目的包名。
+
+这个工具偏保守：默认只扫描并输出 dry-run 报告，不会修改任何文件；只有显式传入 `--apply` 时才会真正执行修改。它不会做全项目字符串替换，目标是快速、准确，并尽量避免误改无关内容。
+
+## 运行要求
+
+- Python 3.9+
+- Git
+- 使用 `build.gradle` 或 `build.gradle.kts` 的现代 Gradle Android 项目
+
+## 使用方式
+
+先预览将要修改的内容，不改文件：
+
+```bash
+python rename_android.py --project C:\path\to\AndroidProject --new-package com.example.newname
+```
+
+确认报告没问题后再执行修改：
+
+```bash
+python rename_android.py --project C:\path\to\AndroidProject --old-package com.old.app --new-package com.example.newname --apply
+```
+
+`--old-package` 可以不传。未传时，工具会按下面顺序自动识别旧包名：
+
+1. Gradle `namespace`
+2. Gradle `applicationId`
+3. `AndroidManifest.xml` 里的 manifest `package`
+4. Java/Kotlin 源码目录路径
+
+如果识别到多个高可信候选值，工具会停止，并提示你手动传入 `--old-package`。
+
+## 会修改什么
+
+- Gradle 里的 `namespace` 和 `applicationId`
+- Manifest 里的 `package` 和明确的完整旧包名引用
+- Java/Kotlin 源文件里的 `package` 声明、`import` 语句和完整旧包名引用
+- `src/*/java` 和 `src/*/kotlin` 下的源码包目录
+
+目录移动示例：
+
+```text
+src/main/java/com/old/app -> src/main/java/com/example/newname
+```
+
+## 安全策略
+
+- 默认是 dry-run，不会改文件。
+- 只有传入 `--apply` 才会真正修改。
+- 执行 `--apply` 时，目标项目必须在 Git 仓库内。
+- 执行 `--apply` 时，Git 工作区必须是干净的。
+- 旧包名识别有歧义时会停止，不会猜测继续执行。
+- 新旧包名必须是合法 Java/Kotlin 包名。
+- 如果目标源码包目录已经存在并可能覆盖文件，工具会停止。
+
+## 不会修改什么
+
+- 不做全项目字符串替换。
+- 不修改 `.git`、`.gradle`、`build`、`.idea`、二进制文件、图片或生成产物。
+- 不修改普通文档、URL 或无关第三方配置里的相似文本。
+
+## 测试
+
+运行单元测试：
+
+```bash
+python -m unittest -v
+```
+
+运行语法检查：
+
+```bash
+python -m py_compile rename_android.py test_rename_android.py
+```
+
+## 推荐流程
+
+1. 在 Android 项目里先提交或暂存当前改动。
+2. 运行 dry-run：
+
+   ```bash
+   python rename_android.py --project C:\path\to\AndroidProject --new-package com.example.newname
+   ```
+
+3. 检查报告里的文件修改和目录移动。
+4. 执行修改：
+
+   ```bash
+   python rename_android.py --project C:\path\to\AndroidProject --new-package com.example.newname --apply
+   ```
+
+5. 在 Android 项目里检查 `git diff`，确认只有预期的包名相关改动。
