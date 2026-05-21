@@ -5,100 +5,28 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
-import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable
 
-
-EXCLUDED_DIRS = {
-    ".git",
-    ".gradle",
-    ".idea",
-    ".kotlin",
-    "build",
-    "captures",
-    "node_modules",
-    "out",
-}
-
-GRADLE_FILE_NAMES = {"build.gradle", "build.gradle.kts"}
+from android_project import find_android_module_roots
+from android_project import find_git_root as find_project_git_root
+from android_project import iter_source_roots
+from android_project import rel
 
 
 class CleanupError(Exception):
     """Expected user-facing failure."""
 
 
-def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-
-
 def find_git_root(project: Path) -> Path:
-    result = run_git(["rev-parse", "--show-toplevel"], project)
-    if result.returncode != 0:
-        raise CleanupError("Target project must be inside a Git repository.")
-    return Path(result.stdout.strip()).resolve()
-
-
-def safe_read_text(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            return path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            return None
-
-
-def iter_files(root: Path, names: set[str] | None = None) -> Iterable[Path]:
-    for current_root, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]
-        base = Path(current_root)
-        for file_name in files:
-            if names is not None and file_name not in names:
-                continue
-            yield base / file_name
-
-
-def is_android_module_gradle(text: str) -> bool:
-    has_android_block = re.search(r"\bandroid\s*\{", text) is not None
-    has_direct_android_plugin = re.search(r"com\.android\.(application|library|test|dynamic-feature)", text) is not None
-    has_android_plugin_alias = re.search(r"\balias\s*\([^)]*\bandroid[.\w-]*(application|library|test|dynamic[-.]?feature)?[^)]*\)", text) is not None
-    has_android_identity = re.search(r"\b(namespace|applicationId)\s*(=|\s+)", text) is not None
-    return has_android_block and (has_direct_android_plugin or has_android_plugin_alias or has_android_identity)
-
-
-def find_android_module_roots(project: Path) -> list[Path]:
-    roots: list[Path] = []
-    for gradle_file in iter_files(project, names=GRADLE_FILE_NAMES):
-        text = safe_read_text(gradle_file)
-        if text is not None and is_android_module_gradle(text):
-            roots.append(gradle_file.parent)
-    return sorted(roots, key=lambda path: str(path))
+    return find_project_git_root(project, CleanupError)
 
 
 def find_source_roots(module_roots: list[Path]) -> list[Path]:
-    source_roots: list[Path] = []
-    for module_root in module_roots:
-        src_root = module_root / "src"
-        if not src_root.is_dir():
-            continue
-        for source_set in src_root.iterdir():
-            if not source_set.is_dir():
-                continue
-            for language in ("java", "kotlin"):
-                source_root = source_set / language
-                if source_root.is_dir():
-                    source_roots.append(source_root)
-    return sorted(source_roots, key=lambda path: str(path))
+    return sorted(
+        (source_root for module_root in module_roots for source_root in iter_source_roots(module_root)),
+        key=lambda path: str(path),
+    )
 
 
 def is_empty_dir(path: Path) -> bool:
@@ -136,13 +64,6 @@ def apply_cleanup(empty_dirs: list[Path], source_roots: list[Path]) -> list[Path
             deleted.append(current)
             current = current.parent
     return deleted
-
-
-def rel(path: Path, base: Path) -> str:
-    try:
-        return str(path.relative_to(base))
-    except ValueError:
-        return str(path)
 
 
 def print_report(project: Path, git_root: Path, module_roots: list[Path], source_roots: list[Path], empty_dirs: list[Path], apply: bool) -> None:

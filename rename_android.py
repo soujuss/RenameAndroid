@@ -4,14 +4,22 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+
+from android_project import AndroidModule
+from android_project import find_android_modules
+from android_project import find_git_root as find_project_git_root
+from android_project import is_android_module_gradle
+from android_project import iter_files
+from android_project import iter_source_roots
+from android_project import iter_source_sets
+from android_project import rel
+from android_project import run_git
+from android_project import safe_read_text
 
 
 JAVA_KEYWORDS = {
@@ -70,31 +78,8 @@ JAVA_KEYWORDS = {
     "null",
 }
 
-EXCLUDED_DIRS = {
-    ".git",
-    ".gradle",
-    ".idea",
-    ".kotlin",
-    "build",
-    "captures",
-    "node_modules",
-    "out",
-}
-
-GRADLE_FILE_NAMES = {"build.gradle", "build.gradle.kts"}
-SOURCE_EXTENSIONS = {".java", ".kt", ".kts"}
-TEXT_EXTENSIONS = {".xml", ".java", ".kt", ".kts", ".gradle"}
-
-
 class RenameError(Exception):
     """Expected user-facing failure."""
-
-
-@dataclass(frozen=True)
-class AndroidModule:
-    root: Path
-    gradle_file: Path
-    plugin_text: str
 
 
 @dataclass(frozen=True)
@@ -122,22 +107,8 @@ class RenamePlan:
     skipped: list[str] = field(default_factory=list)
 
 
-def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-
-
 def find_git_root(project: Path) -> Path:
-    result = run_git(["rev-parse", "--show-toplevel"], project)
-    if result.returncode != 0:
-        raise RenameError("Target project must be inside a Git repository.")
-    return Path(result.stdout.strip()).resolve()
+    return find_project_git_root(project, RenameError)
 
 
 def ensure_clean_worktree(git_root: Path) -> None:
@@ -159,49 +130,6 @@ def is_valid_package_name(value: str) -> bool:
 def validate_package_name(value: str, label: str) -> None:
     if not is_valid_package_name(value):
         raise RenameError(f"{label} is not a valid Java/Kotlin package name: {value}")
-
-
-def safe_read_text(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            return path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            return None
-
-
-def iter_files(root: Path, names: set[str] | None = None, suffixes: set[str] | None = None) -> Iterable[Path]:
-    for current_root, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]
-        base = Path(current_root)
-        for file_name in files:
-            path = base / file_name
-            if names is not None and file_name not in names:
-                continue
-            if suffixes is not None and path.suffix not in suffixes:
-                continue
-            yield path
-
-
-def find_android_modules(project: Path) -> list[AndroidModule]:
-    modules: list[AndroidModule] = []
-    for gradle_file in iter_files(project, names=GRADLE_FILE_NAMES):
-        text = safe_read_text(gradle_file)
-        if text is None:
-            continue
-        if is_android_module_gradle(text):
-            modules.append(AndroidModule(gradle_file.parent, gradle_file, text))
-    modules.sort(key=lambda module: str(module.root))
-    return modules
-
-
-def is_android_module_gradle(text: str) -> bool:
-    has_android_block = re.search(r"\bandroid\s*\{", text) is not None
-    has_direct_android_plugin = re.search(r"com\.android\.(application|library|test|dynamic-feature)", text) is not None
-    has_android_plugin_alias = re.search(r"\balias\s*\([^)]*\bandroid[.\w-]*(application|library|test|dynamic[-.]?feature)?[^)]*\)", text) is not None
-    has_android_identity = re.search(r"\b(namespace|applicationId)\s*(=|\s+)", text) is not None
-    return has_android_block and (has_direct_android_plugin or has_android_plugin_alias or has_android_identity)
 
 
 def extract_gradle_value(text: str, key: str) -> list[str]:
@@ -245,15 +173,11 @@ def collect_package_candidates(modules: list[AndroidModule]) -> dict[str, set[st
             text = safe_read_text(manifest)
             if text is not None:
                 candidates["manifest package"].update(extract_manifest_package(text))
-        for source_set in module.root.glob("src/*"):
-            for language in ("java", "kotlin"):
-                source_root = source_set / language
-                if not source_root.is_dir():
-                    continue
-                for source_file in iter_files(source_root, suffixes={".java", ".kt"}):
-                    package = package_from_source_path(source_file, source_root)
-                    if package:
-                        candidates["source path"].add(package)
+        for source_root in iter_source_roots(module.root):
+            for source_file in iter_files(source_root, suffixes={".java", ".kt"}):
+                package = package_from_source_path(source_file, source_root)
+                if package:
+                    candidates["source path"].add(package)
     return candidates
 
 
@@ -338,7 +262,7 @@ def build_file_changes(modules: list[AndroidModule], old: str, new: str) -> tupl
             if after != gradle_text:
                 changes.append(FileChange(module.gradle_file, gradle_text, after))
 
-        for source_set in module.root.glob("src/*"):
+        for source_set in iter_source_sets(module.root):
             manifest = source_set / "AndroidManifest.xml"
             if manifest.exists():
                 text = safe_read_text(manifest)
@@ -360,18 +284,15 @@ def build_file_changes(modules: list[AndroidModule], old: str, new: str) -> tupl
                     if after != text:
                         changes.append(FileChange(resource_xml, text, after))
 
-            for language in ("java", "kotlin"):
-                source_root = source_set / language
-                if not source_root.is_dir():
+        for source_root in iter_source_roots(module.root):
+            for source_file in iter_files(source_root, suffixes={".java", ".kt"}):
+                text = safe_read_text(source_file)
+                if text is None:
+                    skipped.append(f"Skipped non-UTF-8 source file: {source_file}")
                     continue
-                for source_file in iter_files(source_root, suffixes={".java", ".kt"}):
-                    text = safe_read_text(source_file)
-                    if text is None:
-                        skipped.append(f"Skipped non-UTF-8 source file: {source_file}")
-                        continue
-                    after = replace_source_package_refs(text, old, new)
-                    if after != text:
-                        changes.append(FileChange(source_file, text, after))
+                after = replace_source_package_refs(text, old, new)
+                if after != text:
+                    changes.append(FileChange(source_file, text, after))
     return changes, skipped
 
 
@@ -380,12 +301,10 @@ def collect_dir_moves(modules: list[AndroidModule], old: str, new: str) -> list[
     old_parts = old.split(".")
     new_parts = new.split(".")
     for module in modules:
-        for source_set in module.root.glob("src/*"):
-            for language in ("java", "kotlin"):
-                source_root = source_set / language
-                source = source_root.joinpath(*old_parts)
-                if source.is_dir():
-                    moves.append(DirMove(source, source_root.joinpath(*new_parts)))
+        for source_root in iter_source_roots(module.root):
+            source = source_root.joinpath(*old_parts)
+            if source.is_dir():
+                moves.append(DirMove(source, source_root.joinpath(*new_parts)))
     return moves
 
 
@@ -442,13 +361,6 @@ def prune_empty_dirs(start: Path) -> None:
         except OSError:
             break
         current = current.parent
-
-
-def rel(path: Path, base: Path) -> str:
-    try:
-        return str(path.relative_to(base))
-    except ValueError:
-        return str(path)
 
 
 def print_report(plan: RenamePlan, apply: bool) -> None:
