@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -12,12 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from android_project import AndroidModule
+from android_project import EXCLUDED_DIRS
 from android_project import GradleSourceModule
 from android_project import find_android_modules
 from android_project import find_gradle_source_modules
 from android_project import find_git_root as find_project_git_root
 from android_project import is_android_module_gradle
 from android_project import iter_files
+from android_project import iter_proto_roots
 from android_project import iter_source_roots
 from android_project import iter_source_sets
 from android_project import rel
@@ -82,6 +85,7 @@ JAVA_KEYWORDS = {
 }
 
 GRADLE_SCRIPT_FILE_NAMES = {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+GOOGLE_SERVICES_FILE_NAME = "google-services.json"
 
 
 class RenameError(Exception):
@@ -107,6 +111,13 @@ class DirMove:
     target: Path
 
 
+@dataclass(frozen=True)
+class FileCopy:
+    source: Path
+    target: Path
+    content: str
+
+
 @dataclass
 class RenamePlan:
     project: Path
@@ -117,6 +128,7 @@ class RenamePlan:
     source_modules: list[GradleSourceModule]
     file_changes: list[FileChange] = field(default_factory=list)
     dir_moves: list[DirMove] = field(default_factory=list)
+    file_copies: list[FileCopy] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
 
 
@@ -320,6 +332,19 @@ def replace_source_package_refs(text: str, old: str, new: str) -> str:
     return replace_qualified_package_refs(text, old, new)
 
 
+def replace_proto_package_refs(text: str, old: str, new: str) -> str:
+    text = replace_qualified_package_refs(text, old, new)
+    return text.replace(old.replace(".", "/"), new.replace(".", "/"))
+
+
+def replace_google_services_package_refs(text: str, old: str, new: str) -> str:
+    pattern = (
+        rf'("package_name"\s*:\s*"){re.escape(old)}'
+        rf'((?:\.[A-Za-z_][A-Za-z0-9_]*)*)(")'
+    )
+    return re.sub(pattern, rf"\g<1>{new}\2\3", text)
+
+
 def replace_qualified_package_refs(text: str, old: str, new: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?=\.|[^A-Za-z0-9_]|$)", new, text)
 
@@ -348,6 +373,16 @@ def build_file_changes(
         if after != gradle_text:
             changes.append(FileChange(gradle_file, gradle_text, after))
             changed_paths.add(gradle_file)
+
+    for google_services_file in iter_files(project, names={GOOGLE_SERVICES_FILE_NAME}):
+        text = safe_read_text(google_services_file)
+        if text is None:
+            skipped.append(f"Skipped non-UTF-8 google-services.json: {google_services_file}")
+            continue
+        after = replace_google_services_package_refs(text, old, new)
+        if after != text:
+            changes.append(FileChange(google_services_file, text, after))
+            changed_paths.add(google_services_file)
 
     for module in modules:
         for source_set in iter_source_sets(module.root):
@@ -385,7 +420,47 @@ def build_file_changes(
                         continue
                     changes.append(FileChange(source_file, text, after))
                     changed_paths.add(source_file)
+        for proto_root in iter_proto_roots(module.root):
+            for proto_file in iter_files(proto_root, suffixes={".proto"}):
+                text = safe_read_text(proto_file)
+                if text is None:
+                    skipped.append(f"Skipped non-UTF-8 proto file: {proto_file}")
+                    continue
+                after = replace_proto_package_refs(text, old, new)
+                if after != text:
+                    changes.append(FileChange(proto_file, text, after))
+                    changed_paths.add(proto_file)
     return changes, skipped
+
+
+def collect_room_schema_copies(project: Path, old: str, new: str) -> tuple[list[FileCopy], list[str]]:
+    copies: list[FileCopy] = []
+    skipped: list[str] = []
+    for schemas_root in find_schema_roots(project):
+        for schema_dir in schemas_root.iterdir():
+            if not schema_dir.is_dir() or not schema_dir.name.startswith(f"{old}."):
+                continue
+            target_dir = schemas_root / schema_dir.name.replace(old, new, 1)
+            for schema_file in sorted(schema_dir.glob("*.json"), key=lambda path: str(path)):
+                target_file = target_dir / schema_file.name
+                if target_file.exists():
+                    continue
+                text = safe_read_text(schema_file)
+                if text is None:
+                    skipped.append(f"Skipped non-UTF-8 Room schema: {schema_file}")
+                    continue
+                copies.append(FileCopy(schema_file, target_file, replace_qualified_package_refs(text, old, new)))
+    return copies, skipped
+
+
+def find_schema_roots(project: Path) -> list[Path]:
+    roots: list[Path] = []
+    for current_root, dirs, _ in os.walk(project):
+        dirs[:] = [directory for directory in dirs if directory not in EXCLUDED_DIRS]
+        path = Path(current_root)
+        if path.name == "schemas":
+            roots.append(path)
+    return sorted(roots, key=lambda path: str(path))
 
 
 def collect_dir_moves(modules: list[GradleSourceModule] | list[AndroidModule], old: str, new: str) -> list[DirMove]:
@@ -397,6 +472,10 @@ def collect_dir_moves(modules: list[GradleSourceModule] | list[AndroidModule], o
             source = source_root.joinpath(*old_parts)
             if source.is_dir():
                 moves.append(DirMove(source, source_root.joinpath(*new_parts)))
+        for proto_root in iter_proto_roots(module.root):
+            source = proto_root.joinpath(*old_parts)
+            if source.is_dir():
+                moves.append(DirMove(source, proto_root.joinpath(*new_parts)))
     return moves
 
 
@@ -430,14 +509,21 @@ def build_plan(project: Path, old_package: str | None, new_package: str) -> Rena
         raise RenameError("Old package and new package are the same.")
 
     file_changes, skipped = build_file_changes(project, modules, source_modules, old_package, new_package)
+    file_copies, copy_skipped = collect_room_schema_copies(project, old_package, new_package)
+    skipped.extend(copy_skipped)
     dir_moves = collect_dir_moves(source_modules, old_package, new_package)
     validate_move_conflicts(dir_moves)
-    return RenamePlan(project, git_root, old_package, new_package, modules, source_modules, file_changes, dir_moves, skipped)
+    return RenamePlan(project, git_root, old_package, new_package, modules, source_modules, file_changes, dir_moves, file_copies, skipped)
 
 
 def apply_plan(plan: RenamePlan) -> None:
     for change in plan.file_changes:
         change.path.write_text(change.after, encoding="utf-8", newline="")
+    for copy in plan.file_copies:
+        if copy.target.exists():
+            continue
+        copy.target.parent.mkdir(parents=True, exist_ok=True)
+        copy.target.write_text(copy.content, encoding="utf-8", newline="")
     for move in plan.dir_moves:
         if move.source == move.target:
             continue
@@ -479,6 +565,10 @@ def print_report(plan: RenamePlan, apply: bool) -> None:
     for move in plan.dir_moves:
         print(f"  - {rel(move.source, plan.project)} -> {rel(move.target, plan.project)}")
 
+    print(f"\nFiles to copy: {len(plan.file_copies)}")
+    for copy in plan.file_copies:
+        print(f"  - {rel(copy.source, plan.project)} -> {rel(copy.target, plan.project)}")
+
     if plan.skipped:
         print(f"\nSkipped: {len(plan.skipped)}")
         for item in plan.skipped:
@@ -505,6 +595,13 @@ def plan_to_json(plan: RenamePlan, apply: bool) -> dict[str, object]:
                 "target": rel(move.target, plan.project),
             }
             for move in plan.dir_moves
+        ],
+        "files_to_copy": [
+            {
+                "source": rel(copy.source, plan.project),
+                "target": rel(copy.target, plan.project),
+            }
+            for copy in plan.file_copies
         ],
         "skipped": plan.skipped,
     }

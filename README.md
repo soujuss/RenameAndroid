@@ -62,7 +62,10 @@ For multi-module projects, if module namespaces share a clear root package, the 
 - Manifest `package` and explicit fully-qualified old package references
 - Android resource XML fully-qualified custom view and class references
 - Java/Kotlin `package` declarations, `import` statements, and fully-qualified old package references in Gradle source modules
+- Protobuf `java_package`, import paths, and source directories under `src/*/proto`
+- Android client `package_name` values in `google-services.json`
 - Source directories under `src/*/java` and `src/*/kotlin` in Gradle source modules
+- Room schema JSON files under `schemas/<old database class>` are copied to the renamed database class directory when missing
 
 Example directory move:
 
@@ -83,7 +86,7 @@ src/main/java/com/old/app -> src/main/java/com/example/newname
 
 - It does not perform a whole-project string replacement.
 - It does not edit `.git`, `.gradle`, `build`, `.idea`, binary files, images, or generated outputs.
-- It does not rewrite ordinary docs, URLs, or unrelated third-party config text.
+- It does not rewrite ordinary docs, URLs, unrelated JSON files, or unrelated third-party config text.
 
 ## Testing
 

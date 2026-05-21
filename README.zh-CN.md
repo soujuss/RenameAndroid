@@ -60,7 +60,10 @@ python rename_android.py --project C:\path\to\AndroidProject --old-package com.o
 - Manifest 里的 `package` 和明确的完整旧包名引用
 - Android 资源 XML 里的完整自定义 View 和 class 引用
 - Gradle 源码模块中 Java/Kotlin 源文件里的 `package` 声明、`import` 语句和完整旧包名引用
+- Protobuf 里的 `java_package`、import 路径，以及 `src/*/proto` 下的源码目录
+- `google-services.json` 里的 Android client `package_name`
 - Gradle 源码模块里 `src/*/java` 和 `src/*/kotlin` 下的源码包目录
+- `schemas/<旧数据库类名>` 下的 Room schema JSON 会在缺失时复制到改名后的数据库类目录
 
 目录移动示例：
 
@@ -82,7 +85,7 @@ src/main/java/com/old/app -> src/main/java/com/example/newname
 
 - 不做全项目字符串替换。
 - 不修改 `.git`、`.gradle`、`build`、`.idea`、二进制文件、图片或生成产物。
-- 不修改普通文档、URL 或无关第三方配置里的相似文本。
+- 不修改普通文档、URL、无关 JSON 文件或无关第三方配置里的相似文本。
 
 ## 测试
 

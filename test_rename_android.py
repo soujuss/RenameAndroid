@@ -113,6 +113,55 @@ val name = "com.old.app.Feature"
         self.assertIn("import com.new.app.Feature", after)
         self.assertIn('"com.new.app.Feature"', after)
 
+    def test_proto_replacement_updates_java_package_and_import_paths(self):
+        text = """
+syntax = "proto3";
+
+import "com/old/app/data/theme_brand.proto";
+
+option java_package = "com.old.app.core.datastore";
+"""
+        after = tool.replace_proto_package_refs(text, "com.old.app", "com.renamed.app")
+
+        self.assertIn('import "com/renamed/app/data/theme_brand.proto";', after)
+        self.assertIn('option java_package = "com.renamed.app.core.datastore";', after)
+
+    def test_google_services_replacement_updates_android_client_package_names(self):
+        text = """
+{
+  "client": [
+    {
+      "client_info": {
+        "android_client_info": {
+          "package_name": "com.old.app"
+        }
+      }
+    },
+    {
+      "client_info": {
+        "android_client_info": {
+          "package_name": "com.old.app.debug"
+        }
+      }
+    },
+    {
+      "client_info": {
+        "android_client_info": {
+          "package_name": "com.other.app"
+        }
+      }
+    }
+  ],
+  "other": "com.old.app"
+}
+"""
+        after = tool.replace_google_services_package_refs(text, "com.old.app", "com.renamed.app")
+
+        self.assertIn('"package_name": "com.renamed.app"', after)
+        self.assertIn('"package_name": "com.renamed.app.debug"', after)
+        self.assertIn('"package_name": "com.other.app"', after)
+        self.assertIn('"other": "com.old.app"', after)
+
     def test_source_move_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -139,6 +188,10 @@ val name = "com.old.app.Feature"
                 'import com.old.app.NiaBuildType\n\nplugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
                 encoding="utf-8",
             )
+            (app / "google-services.json").write_text(
+                '{"client":[{"client_info":{"android_client_info":{"package_name":"com.old.app.debug"}}}]}',
+                encoding="utf-8",
+            )
             manifest = app / "src" / "main" / "AndroidManifest.xml"
             manifest.write_text('<manifest package="com.old.app"/>', encoding="utf-8")
             layout = app / "src" / "main" / "res" / "layout"
@@ -156,7 +209,7 @@ val name = "com.old.app.Feature"
             self.assertEqual(len(plan.dir_moves), 1)
             self.assertEqual(
                 {p.path.name for p in plan.file_changes},
-                {"build.gradle.kts", "AndroidManifest.xml", "activity_main.xml", "MainActivity.kt"},
+                {"build.gradle.kts", "google-services.json", "AndroidManifest.xml", "activity_main.xml", "MainActivity.kt"},
             )
 
     def test_main_json_dry_run_success(self):
@@ -344,6 +397,74 @@ val name = "com.old.app.Feature"
                         Path("core") / "model" / "src" / "main" / "kotlin" / "com" / "renamed" / "app",
                     ),
                 },
+            )
+
+    def test_build_plan_copies_room_schema_files_to_new_database_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            database = root / "core" / "database"
+            source = database / "src" / "main" / "kotlin" / "com" / "old" / "app" / "core" / "database"
+            source.mkdir(parents=True)
+            (database / "build.gradle.kts").write_text(
+                'plugins { id("com.android.library") }\n\nandroid { namespace = "com.old.app.core.database" }\n',
+                encoding="utf-8",
+            )
+            (source / "NiaDatabase.kt").write_text(
+                "package com.old.app.core.database\n\nclass NiaDatabase\n",
+                encoding="utf-8",
+            )
+            old_schema = database / "schemas" / "com.old.app.core.database.NiaDatabase"
+            new_schema = database / "schemas" / "com.renamed.app.core.database.NiaDatabase"
+            old_schema.mkdir(parents=True)
+            new_schema.mkdir(parents=True)
+            (old_schema / "1.json").write_text('{"identity":"com.old.app.core.database.NiaDatabase"}', encoding="utf-8")
+            (old_schema / "2.json").write_text('{"identity":"com.old.app.core.database.NiaDatabase"}', encoding="utf-8")
+            (new_schema / "2.json").write_text('{"identity":"already generated"}', encoding="utf-8")
+
+            plan = tool.build_plan(root, "com.old.app", "com.renamed.app")
+
+            self.assertEqual(
+                [(copy.source.relative_to(root), copy.target.relative_to(root), copy.content) for copy in plan.file_copies],
+                [
+                    (
+                        Path("core") / "database" / "schemas" / "com.old.app.core.database.NiaDatabase" / "1.json",
+                        Path("core") / "database" / "schemas" / "com.renamed.app.core.database.NiaDatabase" / "1.json",
+                        '{"identity":"com.renamed.app.core.database.NiaDatabase"}',
+                    )
+                ],
+            )
+
+    def test_build_plan_includes_proto_only_gradle_source_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            app = root / "app"
+            app_source = app / "src" / "main" / "kotlin" / "com" / "old" / "app"
+            app_source.mkdir(parents=True)
+            (app / "build.gradle.kts").write_text(
+                'plugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
+                encoding="utf-8",
+            )
+            (app_source / "MainActivity.kt").write_text("package com.old.app\n", encoding="utf-8")
+
+            proto_module = root / "core" / "datastore-proto"
+            proto_root = proto_module / "src" / "main" / "proto"
+            proto_dir = proto_root / "com" / "old" / "app" / "data"
+            proto_dir.mkdir(parents=True)
+            (proto_module / "build.gradle.kts").write_text('plugins { id("com.google.protobuf") }\n', encoding="utf-8")
+            (proto_dir / "user_preferences.proto").write_text(
+                'import "com/old/app/data/theme_brand.proto";\noption java_package = "com.old.app.core.datastore";\n',
+                encoding="utf-8",
+            )
+
+            plan = tool.build_plan(root, "com.old.app", "com.renamed.app")
+
+            self.assertIn(proto_module, {module.root for module in plan.source_modules})
+            self.assertIn(proto_dir / "user_preferences.proto", {change.path for change in plan.file_changes})
+            self.assertIn(
+                (proto_root / "com" / "old" / "app", proto_root / "com" / "renamed" / "app"),
+                {(move.source, move.target) for move in plan.dir_moves},
             )
 
     def test_manifest_replaces_common_android_class_references(self):

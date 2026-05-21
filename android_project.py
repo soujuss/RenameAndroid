@@ -23,6 +23,7 @@ EXCLUDED_DIRS = {
 
 GRADLE_FILE_NAMES = {"build.gradle", "build.gradle.kts"}
 SOURCE_LANGUAGES = ("java", "kotlin")
+PROTO_LANGUAGE = "proto"
 
 ErrorT = TypeVar("ErrorT", bound=Exception)
 
@@ -106,7 +107,7 @@ def find_gradle_source_modules(project: Path) -> list[GradleSourceModule]:
     modules: list[GradleSourceModule] = []
     for gradle_file in iter_files(project, names=GRADLE_FILE_NAMES):
         module_root = gradle_file.parent
-        if any(iter_source_roots(module_root)):
+        if any(iter_source_roots(module_root)) or any(iter_proto_roots(module_root)):
             modules.append(GradleSourceModule(module_root, gradle_file))
     return sorted(modules, key=lambda module: str(module.root))
 
@@ -126,6 +127,13 @@ def iter_source_roots(module_root: Path) -> Iterable[Path]:
             source_root = source_set / language
             if source_root.is_dir():
                 yield source_root
+
+
+def iter_proto_roots(module_root: Path) -> Iterable[Path]:
+    for source_set in iter_source_sets(module_root):
+        proto_root = source_set / PROTO_LANGUAGE
+        if proto_root.is_dir():
+            yield proto_root
 
 
 def rel(path: Path, base: Path) -> str:
