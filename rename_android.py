@@ -86,6 +86,7 @@ JAVA_KEYWORDS = {
 
 GRADLE_SCRIPT_FILE_NAMES = {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
 GOOGLE_SERVICES_FILE_NAME = "google-services.json"
+PROGUARD_RULE_SUFFIXES = {".pro"}
 
 
 class RenameError(Exception):
@@ -345,6 +346,10 @@ def replace_google_services_package_refs(text: str, old: str, new: str) -> str:
     return re.sub(pattern, rf"\g<1>{new}\2\3", text)
 
 
+def replace_proguard_package_refs(text: str, old: str, new: str) -> str:
+    return replace_qualified_package_refs(text, old, new)
+
+
 def replace_qualified_package_refs(text: str, old: str, new: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?=\.|[^A-Za-z0-9_]|$)", new, text)
 
@@ -383,6 +388,16 @@ def build_file_changes(
         if after != text:
             changes.append(FileChange(google_services_file, text, after))
             changed_paths.add(google_services_file)
+
+    for rules_file in iter_files(project, suffixes=PROGUARD_RULE_SUFFIXES):
+        text = safe_read_text(rules_file)
+        if text is None:
+            skipped.append(f"Skipped non-UTF-8 ProGuard/R8 rules file: {rules_file}")
+            continue
+        after = replace_proguard_package_refs(text, old, new)
+        if after != text:
+            changes.append(FileChange(rules_file, text, after))
+            changed_paths.add(rules_file)
 
     for module in modules:
         for source_set in iter_source_sets(module.root):

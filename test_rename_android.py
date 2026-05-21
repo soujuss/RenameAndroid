@@ -162,6 +162,24 @@ option java_package = "com.old.app.core.datastore";
         self.assertIn('"package_name": "com.other.app"', after)
         self.assertIn('"other": "com.old.app"', after)
 
+    def test_proguard_replacement_updates_old_package_refs_only(self):
+        text = """
+-keep class com.old.app.** { *; }
+-if class com.old.app.feature.Home
+-assumenosideeffects class com.old.app.BuildConfig {
+    public static final boolean DEBUG return false;
+}
+-keep class com.old.application.** { *; }
+-keep class com.google.protobuf.GeneratedMessageLite* { *; }
+"""
+        after = tool.replace_proguard_package_refs(text, "com.old.app", "com.renamed.app")
+
+        self.assertIn("-keep class com.renamed.app.**", after)
+        self.assertIn("-if class com.renamed.app.feature.Home", after)
+        self.assertIn("-assumenosideeffects class com.renamed.app.BuildConfig", after)
+        self.assertIn("-keep class com.old.application.**", after)
+        self.assertIn("-keep class com.google.protobuf.GeneratedMessageLite*", after)
+
     def test_source_move_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -192,6 +210,10 @@ option java_package = "com.old.app.core.datastore";
                 '{"client":[{"client_info":{"android_client_info":{"package_name":"com.old.app.debug"}}}]}',
                 encoding="utf-8",
             )
+            (app / "proguard-rules.pro").write_text(
+                "-keep class com.old.app.** { *; }\n-keep class com.google.protobuf.GeneratedMessageLite* { *; }\n",
+                encoding="utf-8",
+            )
             manifest = app / "src" / "main" / "AndroidManifest.xml"
             manifest.write_text('<manifest package="com.old.app"/>', encoding="utf-8")
             layout = app / "src" / "main" / "res" / "layout"
@@ -209,8 +231,18 @@ option java_package = "com.old.app.core.datastore";
             self.assertEqual(len(plan.dir_moves), 1)
             self.assertEqual(
                 {p.path.name for p in plan.file_changes},
-                {"build.gradle.kts", "google-services.json", "AndroidManifest.xml", "activity_main.xml", "MainActivity.kt"},
+                {
+                    "build.gradle.kts",
+                    "google-services.json",
+                    "proguard-rules.pro",
+                    "AndroidManifest.xml",
+                    "activity_main.xml",
+                    "MainActivity.kt",
+                },
             )
+            proguard_change = next(change for change in plan.file_changes if change.path.name == "proguard-rules.pro")
+            self.assertIn("-keep class com.renamed.app.**", proguard_change.after)
+            self.assertIn("-keep class com.google.protobuf.GeneratedMessageLite*", proguard_change.after)
 
     def test_main_json_dry_run_success(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -64,6 +64,7 @@ For multi-module projects, if module namespaces share a clear root package, the 
 - Java/Kotlin `package` declarations, `import` statements, and fully-qualified old package references in Gradle source modules
 - Protobuf `java_package`, import paths, and source directories under `src/*/proto`
 - Android client `package_name` values in `google-services.json`
+- ProGuard/R8 `*.pro` rules that reference the old package name
 - Source directories under `src/*/java` and `src/*/kotlin` in Gradle source modules
 - Room schema JSON files under `schemas/<old database class>` are copied to the renamed database class directory when missing
 
