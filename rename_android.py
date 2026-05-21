@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from android_project import AndroidModule
+from android_project import GradleSourceModule
 from android_project import find_android_modules
+from android_project import find_gradle_source_modules
 from android_project import find_git_root as find_project_git_root
 from android_project import is_android_module_gradle
 from android_project import iter_files
@@ -79,6 +81,9 @@ JAVA_KEYWORDS = {
     "null",
 }
 
+GRADLE_SCRIPT_FILE_NAMES = {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+
+
 class RenameError(Exception):
     """Expected user-facing failure."""
 
@@ -109,6 +114,7 @@ class RenamePlan:
     old_package: str
     new_package: str
     modules: list[AndroidModule]
+    source_modules: list[GradleSourceModule]
     file_changes: list[FileChange] = field(default_factory=list)
     dir_moves: list[DirMove] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
@@ -165,7 +171,10 @@ def package_from_source_path(path: Path, source_root: Path) -> str | None:
     return package if is_valid_package_name(package) else None
 
 
-def collect_package_candidates(modules: list[AndroidModule]) -> dict[str, set[str]]:
+def collect_package_candidates(
+    modules: list[AndroidModule],
+    source_modules: list[GradleSourceModule] | list[AndroidModule] | None = None,
+) -> dict[str, set[str]]:
     candidates: dict[str, set[str]] = {
         "namespace": set(),
         "applicationId": set(),
@@ -180,6 +189,8 @@ def collect_package_candidates(modules: list[AndroidModule]) -> dict[str, set[st
             text = safe_read_text(manifest)
             if text is not None:
                 candidates["manifest package"].update(extract_manifest_package(text))
+
+    for module in source_modules or modules:
         for source_root in iter_source_roots(module.root):
             for source_file in iter_files(source_root, suffixes={".java", ".kt"}):
                 package = package_from_source_path(source_file, source_root)
@@ -313,18 +324,32 @@ def replace_qualified_package_refs(text: str, old: str, new: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?=\.|[^A-Za-z0-9_]|$)", new, text)
 
 
-def build_file_changes(modules: list[AndroidModule], old: str, new: str) -> tuple[list[FileChange], list[str]]:
+def build_file_changes(
+    project: Path,
+    modules: list[AndroidModule],
+    source_modules: list[GradleSourceModule],
+    old: str,
+    new: str,
+) -> tuple[list[FileChange], list[str]]:
     changes: list[FileChange] = []
+    changed_paths: set[Path] = set()
     skipped: list[str] = []
-    for module in modules:
-        gradle_text = safe_read_text(module.gradle_file)
-        if gradle_text is None:
-            skipped.append(f"Skipped non-UTF-8 Gradle file: {module.gradle_file}")
-        else:
-            after = replace_gradle_package(gradle_text, old, new)
-            if after != gradle_text:
-                changes.append(FileChange(module.gradle_file, gradle_text, after))
+    android_gradle_files = {module.gradle_file for module in modules}
 
+    for gradle_file in iter_files(project, names=GRADLE_SCRIPT_FILE_NAMES):
+        gradle_text = safe_read_text(gradle_file)
+        if gradle_text is None:
+            skipped.append(f"Skipped non-UTF-8 Gradle script: {gradle_file}")
+            continue
+        after = gradle_text
+        if gradle_file in android_gradle_files:
+            after = replace_gradle_package(after, old, new)
+        after = replace_qualified_package_refs(after, old, new)
+        if after != gradle_text:
+            changes.append(FileChange(gradle_file, gradle_text, after))
+            changed_paths.add(gradle_file)
+
+    for module in modules:
         for source_set in iter_source_sets(module.root):
             manifest = source_set / "AndroidManifest.xml"
             if manifest.exists():
@@ -347,6 +372,7 @@ def build_file_changes(modules: list[AndroidModule], old: str, new: str) -> tupl
                     if after != text:
                         changes.append(FileChange(resource_xml, text, after))
 
+    for module in source_modules:
         for source_root in iter_source_roots(module.root):
             for source_file in iter_files(source_root, suffixes={".java", ".kt"}):
                 text = safe_read_text(source_file)
@@ -355,11 +381,14 @@ def build_file_changes(modules: list[AndroidModule], old: str, new: str) -> tupl
                     continue
                 after = replace_source_package_refs(text, old, new)
                 if after != text:
+                    if source_file in changed_paths:
+                        continue
                     changes.append(FileChange(source_file, text, after))
+                    changed_paths.add(source_file)
     return changes, skipped
 
 
-def collect_dir_moves(modules: list[AndroidModule], old: str, new: str) -> list[DirMove]:
+def collect_dir_moves(modules: list[GradleSourceModule] | list[AndroidModule], old: str, new: str) -> list[DirMove]:
     moves: list[DirMove] = []
     old_parts = old.split(".")
     new_parts = new.split(".")
@@ -391,18 +420,19 @@ def build_plan(project: Path, old_package: str | None, new_package: str) -> Rena
     modules = find_android_modules(project)
     if not modules:
         raise RenameError("No Android Gradle modules found.")
+    source_modules = find_gradle_source_modules(project)
 
-    candidates = collect_package_candidates(modules)
+    candidates = collect_package_candidates(modules, source_modules)
     if old_package is None:
         old_package = choose_old_package(candidates)
     validate_package_name(old_package, "Old package")
     if old_package == new_package:
         raise RenameError("Old package and new package are the same.")
 
-    file_changes, skipped = build_file_changes(modules, old_package, new_package)
-    dir_moves = collect_dir_moves(modules, old_package, new_package)
+    file_changes, skipped = build_file_changes(project, modules, source_modules, old_package, new_package)
+    dir_moves = collect_dir_moves(source_modules, old_package, new_package)
     validate_move_conflicts(dir_moves)
-    return RenamePlan(project, git_root, old_package, new_package, modules, file_changes, dir_moves, skipped)
+    return RenamePlan(project, git_root, old_package, new_package, modules, source_modules, file_changes, dir_moves, skipped)
 
 
 def apply_plan(plan: RenamePlan) -> None:
@@ -437,6 +467,10 @@ def print_report(plan: RenamePlan, apply: bool) -> None:
     for module in plan.modules:
         print(f"  - {rel(module.root, plan.project)}")
 
+    print(f"\nGradle source modules: {len(plan.source_modules)}")
+    for module in plan.source_modules:
+        print(f"  - {rel(module.root, plan.project)}")
+
     print(f"\nFiles to modify: {len(plan.file_changes)}")
     for change in plan.file_changes:
         print(f"  - {rel(change.path, plan.project)}")
@@ -463,6 +497,7 @@ def plan_to_json(plan: RenamePlan, apply: bool) -> dict[str, object]:
         "old_package": plan.old_package,
         "new_package": plan.new_package,
         "modules": [rel(module.root, plan.project) for module in plan.modules],
+        "source_modules": [rel(module.root, plan.project) for module in plan.source_modules],
         "files_to_modify": [rel(change.path, plan.project) for change in plan.file_changes],
         "dir_moves": [
             {

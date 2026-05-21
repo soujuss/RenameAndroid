@@ -58,11 +58,11 @@ For multi-module projects, if module namespaces share a clear root package, the 
 
 ## What It Changes
 
-- Gradle `namespace` and `applicationId`
+- Gradle `namespace`, `applicationId`, and fully-qualified old package references in Gradle scripts
 - Manifest `package` and explicit fully-qualified old package references
 - Android resource XML fully-qualified custom view and class references
-- Java/Kotlin `package` declarations, `import` statements, and fully-qualified old package references
-- Source directories under `src/*/java` and `src/*/kotlin`
+- Java/Kotlin `package` declarations, `import` statements, and fully-qualified old package references in Gradle source modules
+- Source directories under `src/*/java` and `src/*/kotlin` in Gradle source modules
 
 Example directory move:
 

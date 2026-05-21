@@ -144,6 +144,20 @@ class CleanupEmptyDirsTests(unittest.TestCase):
         self.assertEqual(expected_roots, set(source_roots))
         self.assertTrue({source_root / "com" / "example" / "empty" for source_root in expected_roots}.issubset(empty_dirs))
 
+    def test_finds_source_roots_in_non_android_gradle_modules(self):
+        root = self.create_project()
+        build_logic = root / "build-logic" / "convention"
+        source_root = build_logic / "src" / "main" / "kotlin"
+        empty = source_root / "com" / "example" / "buildlogic"
+        empty.mkdir(parents=True)
+        (build_logic / "build.gradle.kts").write_text('plugins { kotlin("jvm") }\n', encoding="utf-8")
+
+        _, modules, source_roots, empty_dirs, _ = tool.build_cleanup_plan(root)
+
+        self.assertIn(build_logic, modules)
+        self.assertIn(source_root, source_roots)
+        self.assertIn(empty, empty_dirs)
+
     def test_cleanup_does_not_cross_each_source_root(self):
         root = self.create_project()
         source_roots = [

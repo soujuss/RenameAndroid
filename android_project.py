@@ -34,6 +34,12 @@ class AndroidModule:
     plugin_text: str
 
 
+@dataclass(frozen=True)
+class GradleSourceModule:
+    root: Path
+    gradle_file: Path
+
+
 def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -94,6 +100,15 @@ def find_android_modules(project: Path) -> list[AndroidModule]:
 
 def find_android_module_roots(project: Path) -> list[Path]:
     return [module.root for module in find_android_modules(project)]
+
+
+def find_gradle_source_modules(project: Path) -> list[GradleSourceModule]:
+    modules: list[GradleSourceModule] = []
+    for gradle_file in iter_files(project, names=GRADLE_FILE_NAMES):
+        module_root = gradle_file.parent
+        if any(iter_source_roots(module_root)):
+            modules.append(GradleSourceModule(module_root, gradle_file))
+    return sorted(modules, key=lambda module: str(module.root))
 
 
 def iter_source_sets(module_root: Path) -> Iterable[Path]:

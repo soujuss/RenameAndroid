@@ -9,8 +9,8 @@ import os
 import sys
 from pathlib import Path
 
-from android_project import find_android_module_roots
 from android_project import find_git_root as find_project_git_root
+from android_project import find_gradle_source_modules
 from android_project import iter_source_roots
 from android_project import rel
 
@@ -110,7 +110,7 @@ def print_report(
     print(f"Mode: {mode}")
     print(f"Project: {project}")
     print(f"Git root: {git_root}")
-    print(f"Android modules: {len(module_roots)}")
+    print(f"Gradle source modules: {len(module_roots)}")
     for module_root in module_roots:
         print(f"  - {rel(module_root, project)}")
     print(f"\nSource roots scanned: {len(source_roots)}")
@@ -168,9 +168,9 @@ def build_cleanup_plan(project: Path, delete_backup_files: bool = False) -> tupl
     if not project.is_dir():
         raise CleanupError(f"Project path does not exist or is not a directory: {project}")
     git_root = find_git_root(project)
-    module_roots = find_android_module_roots(project)
+    module_roots = [module.root for module in find_gradle_source_modules(project)]
     if not module_roots:
-        raise CleanupError("No Android Gradle modules found.")
+        raise CleanupError("No Gradle source modules found.")
     source_roots = find_source_roots(module_roots)
     empty_dirs, backup_files = collect_cleanup_targets(source_roots, delete_backup_files)
     return git_root, module_roots, source_roots, empty_dirs, backup_files

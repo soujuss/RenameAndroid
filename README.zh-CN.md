@@ -56,11 +56,11 @@ python rename_android.py --project C:\path\to\AndroidProject --old-package com.o
 
 ## 会修改什么
 
-- Gradle 里的 `namespace` 和 `applicationId`
+- Gradle 里的 `namespace`、`applicationId` 和完整旧包名引用
 - Manifest 里的 `package` 和明确的完整旧包名引用
 - Android 资源 XML 里的完整自定义 View 和 class 引用
-- Java/Kotlin 源文件里的 `package` 声明、`import` 语句和完整旧包名引用
-- `src/*/java` 和 `src/*/kotlin` 下的源码包目录
+- Gradle 源码模块中 Java/Kotlin 源文件里的 `package` 声明、`import` 语句和完整旧包名引用
+- Gradle 源码模块里 `src/*/java` 和 `src/*/kotlin` 下的源码包目录
 
 目录移动示例：
 

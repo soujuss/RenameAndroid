@@ -45,6 +45,28 @@ android {
         self.assertIn('namespace = "com.renamed.app.core.ui"', after)
         self.assertIn('applicationId = "com.renamed.app"', after)
 
+    def test_gradle_replacement_updates_script_imports_and_strings(self):
+        text = """
+import com.old.app.NiaBuildType
+
+plugins { id("com.android.application") }
+
+group = "com.old.app.buildlogic"
+
+android {
+    namespace = "com.old.app"
+}
+"""
+        after = tool.replace_qualified_package_refs(
+            tool.replace_gradle_package(text, "com.old.app", "com.renamed.app"),
+            "com.old.app",
+            "com.renamed.app",
+        )
+
+        self.assertIn("import com.renamed.app.NiaBuildType", after)
+        self.assertIn('group = "com.renamed.app.buildlogic"', after)
+        self.assertIn('namespace = "com.renamed.app"', after)
+
     def test_detects_version_catalog_android_plugin_alias(self):
         text = """
 plugins {
@@ -114,7 +136,7 @@ val name = "com.old.app.Feature"
             source = app / "src" / "main" / "kotlin" / "com" / "old" / "app"
             source.mkdir(parents=True)
             (app / "build.gradle.kts").write_text(
-                'plugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
+                'import com.old.app.NiaBuildType\n\nplugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
                 encoding="utf-8",
             )
             manifest = app / "src" / "main" / "AndroidManifest.xml"
@@ -169,6 +191,7 @@ val name = "com.old.app.Feature"
             self.assertEqual(payload["old_package"], "com.old.app")
             self.assertEqual(payload["new_package"], "com.renamed.app")
             self.assertEqual(payload["modules"], ["app"])
+            self.assertEqual(payload["source_modules"], ["app"])
             self.assertEqual(
                 payload["files_to_modify"],
                 [
@@ -250,6 +273,77 @@ val name = "com.old.app.Feature"
             self.assertEqual(
                 expected_changed_paths,
                 {change.path.relative_to(root) for change in plan.file_changes},
+            )
+
+    def test_build_plan_includes_non_android_gradle_source_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            app = root / "app"
+            app_source = app / "src" / "main" / "kotlin" / "com" / "old" / "app"
+            app_source.mkdir(parents=True)
+            (app / "build.gradle.kts").write_text(
+                'plugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
+                encoding="utf-8",
+            )
+            (app_source / "MainActivity.kt").write_text(
+                "package com.old.app\n\nimport com.old.app.core.model.Topic\n",
+                encoding="utf-8",
+            )
+
+            model = root / "core" / "model"
+            model_source = model / "src" / "main" / "kotlin" / "com" / "old" / "app" / "core" / "model"
+            model_source.mkdir(parents=True)
+            (model / "build.gradle.kts").write_text(
+                'plugins { kotlin("jvm") }\n',
+                encoding="utf-8",
+            )
+            (model_source / "Topic.kt").write_text(
+                "package com.old.app.core.model\n\nclass Topic\n",
+                encoding="utf-8",
+            )
+            build_logic = root / "build-logic" / "convention"
+            build_logic_source = build_logic / "src" / "main" / "kotlin" / "com" / "old" / "app"
+            build_logic_source.mkdir(parents=True)
+            (build_logic / "build.gradle.kts").write_text(
+                'plugins { kotlin("jvm") }\n\ngroup = "com.old.app.buildlogic"\n',
+                encoding="utf-8",
+            )
+            (build_logic_source / "NiaBuildType.kt").write_text(
+                "package com.old.app\n\nenum class NiaBuildType\n",
+                encoding="utf-8",
+            )
+
+            plan = tool.build_plan(root, "com.old.app", "com.renamed.app")
+
+            self.assertEqual([module.root for module in plan.modules], [app])
+            self.assertEqual({module.root for module in plan.source_modules}, {app, build_logic, model})
+            self.assertEqual(
+                {change.path.relative_to(root) for change in plan.file_changes},
+                {
+                    Path("app") / "build.gradle.kts",
+                    Path("build-logic") / "convention" / "build.gradle.kts",
+                    Path("build-logic") / "convention" / "src" / "main" / "kotlin" / "com" / "old" / "app" / "NiaBuildType.kt",
+                    Path("app") / "src" / "main" / "kotlin" / "com" / "old" / "app" / "MainActivity.kt",
+                    Path("core") / "model" / "src" / "main" / "kotlin" / "com" / "old" / "app" / "core" / "model" / "Topic.kt",
+                },
+            )
+            self.assertEqual(
+                {(move.source.relative_to(root), move.target.relative_to(root)) for move in plan.dir_moves},
+                {
+                    (
+                        Path("app") / "src" / "main" / "kotlin" / "com" / "old" / "app",
+                        Path("app") / "src" / "main" / "kotlin" / "com" / "renamed" / "app",
+                    ),
+                    (
+                        Path("build-logic") / "convention" / "src" / "main" / "kotlin" / "com" / "old" / "app",
+                        Path("build-logic") / "convention" / "src" / "main" / "kotlin" / "com" / "renamed" / "app",
+                    ),
+                    (
+                        Path("core") / "model" / "src" / "main" / "kotlin" / "com" / "old" / "app",
+                        Path("core") / "model" / "src" / "main" / "kotlin" / "com" / "renamed" / "app",
+                    ),
+                },
             )
 
     def test_manifest_replaces_common_android_class_references(self):
