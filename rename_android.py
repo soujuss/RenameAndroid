@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -80,6 +81,12 @@ JAVA_KEYWORDS = {
 
 class RenameError(Exception):
     """Expected user-facing failure."""
+
+    def __init__(self, message: str, code: str = "error", details: dict[str, object] | None = None):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.details = details or {}
 
 
 @dataclass(frozen=True)
@@ -181,6 +188,58 @@ def collect_package_candidates(modules: list[AndroidModule]) -> dict[str, set[st
     return candidates
 
 
+def serialize_package_candidates(candidates: dict[str, set[str]]) -> dict[str, list[str]]:
+    return {source: sorted(values) for source, values in candidates.items()}
+
+
+def summarize_values(values: list[str], limit: int = 8) -> str:
+    if not values:
+        return "none"
+    shown = values[:limit]
+    suffix = "" if len(values) <= limit else f" ... (+{len(values) - limit} more)"
+    return ", ".join(shown) + suffix
+
+
+def infer_package_suggestions(candidates: dict[str, set[str]]) -> list[str]:
+    all_values = {
+        value
+        for values in candidates.values()
+        for value in values
+        if is_valid_package_name(value)
+    }
+    scored_values: list[tuple[int, int, int, str]] = []
+    for source in ("namespace", "applicationId", "manifest package", "source path"):
+        values = (value for value in candidates[source] if is_valid_package_name(value))
+        for value in values:
+            child_count = sum(1 for candidate in all_values if is_same_or_child_package(candidate, value))
+            scored_values.append((-child_count, value.count("."), len(value), value))
+    return [value for *_, value in sorted(set(scored_values))[:5]]
+
+
+def package_inference_details(candidates: dict[str, set[str]]) -> dict[str, object]:
+    return {
+        "package_candidates": serialize_package_candidates(candidates),
+        "suggested_old_packages": infer_package_suggestions(candidates),
+    }
+
+
+def format_package_inference_diagnostic(details: dict[str, object]) -> str:
+    raw_candidates = details.get("package_candidates", {})
+    candidates = raw_candidates if isinstance(raw_candidates, dict) else {}
+    lines = ["Package candidates found:"]
+    for source in ("namespace", "applicationId", "manifest package", "source path"):
+        values = candidates.get(source, [])
+        values = values if isinstance(values, list) else []
+        lines.append(f"  - {source}: {len(values)} ({summarize_values([str(value) for value in values])})")
+
+    suggestions = details.get("suggested_old_packages", [])
+    if isinstance(suggestions, list) and suggestions:
+        lines.append(f"Pass --old-package explicitly. Example: --old-package {suggestions[0]}")
+    else:
+        lines.append("Pass --old-package explicitly.")
+    return "\n".join(lines)
+
+
 def choose_old_package(candidates: dict[str, set[str]]) -> str:
     for source in ("namespace", "applicationId", "manifest package", "source path"):
         values = {value for value in candidates[source] if is_valid_package_name(value)}
@@ -190,7 +249,11 @@ def choose_old_package(candidates: dict[str, set[str]]) -> str:
             prefix_candidate = choose_prefix_candidate(values)
             if prefix_candidate:
                 return prefix_candidate
-    raise RenameError("Unable to infer old package name. Pass --old-package.")
+    raise RenameError(
+        "Unable to infer old package name.",
+        code="package_inference_failed",
+        details=package_inference_details(candidates),
+    )
 
 
 def choose_prefix_candidate(values: set[str]) -> str | None:
@@ -391,12 +454,55 @@ def print_report(plan: RenamePlan, apply: bool) -> None:
         print("\nNo files were changed. Re-run with --apply to execute this plan.")
 
 
+def plan_to_json(plan: RenamePlan, apply: bool) -> dict[str, object]:
+    return {
+        "status": "success",
+        "mode": "apply" if apply else "dry-run",
+        "project": str(plan.project),
+        "git_root": str(plan.git_root),
+        "old_package": plan.old_package,
+        "new_package": plan.new_package,
+        "modules": [rel(module.root, plan.project) for module in plan.modules],
+        "files_to_modify": [rel(change.path, plan.project) for change in plan.file_changes],
+        "dir_moves": [
+            {
+                "source": rel(move.source, plan.project),
+                "target": rel(move.target, plan.project),
+            }
+            for move in plan.dir_moves
+        ],
+        "skipped": plan.skipped,
+    }
+
+
+def error_to_json(error: RenameError) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "status": "error",
+        "error": error.message,
+        "code": error.code,
+    }
+    if error.details:
+        payload["details"] = error.details
+    return payload
+
+
+def print_json(payload: dict[str, object]) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def print_error(error: RenameError) -> None:
+    print(f"Error: {error.message}", file=sys.stderr)
+    if error.code == "package_inference_failed":
+        print(format_package_inference_diagnostic(error.details), file=sys.stderr)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Safely rename package names in Gradle Android projects.")
     parser.add_argument("--project", required=True, help="Path to the Android project root.")
     parser.add_argument("--old-package", help="Old package name. If omitted, the tool tries to infer it.")
     parser.add_argument("--new-package", required=True, help="New package name.")
     parser.add_argument("--apply", action="store_true", help="Actually modify files. Without this, only prints a dry-run report.")
+    parser.add_argument("--json", action="store_true", help="Print a machine-readable JSON report.")
     return parser.parse_args(argv)
 
 
@@ -407,10 +513,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply:
             ensure_clean_worktree(plan.git_root)
             apply_plan(plan)
-        print_report(plan, args.apply)
+        if args.json:
+            print_json(plan_to_json(plan, args.apply))
+        else:
+            print_report(plan, args.apply)
         return 0
     except RenameError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        if args.json:
+            print_json(error_to_json(exc))
+        else:
+            print_error(exc)
         return 2
 
 

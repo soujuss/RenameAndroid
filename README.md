@@ -20,6 +20,12 @@ Preview changes without modifying files:
 python rename_android.py --project C:\path\to\AndroidProject --new-package com.example.newname
 ```
 
+Preview changes as machine-readable JSON:
+
+```bash
+python rename_android.py --project C:\path\to\AndroidProject --new-package com.example.newname --json
+```
+
 Apply changes:
 
 ```bash
@@ -34,6 +40,19 @@ python rename_android.py --project C:\path\to\AndroidProject --old-package com.o
 4. Java/Kotlin source package paths
 
 If multiple high-confidence candidates are found, the tool stops and asks you to pass `--old-package`.
+The error report lists candidates by source. With `--json`, the same information is emitted as structured data:
+
+```json
+{
+  "status": "error",
+  "code": "package_inference_failed",
+  "details": {
+    "package_candidates": {
+      "namespace": ["com.example.app", "com.example.catalog"]
+    }
+  }
+}
+```
 
 For multi-module projects, if module namespaces share a clear root package, the tool uses that root package automatically. For example, `com.example.app`, `com.example.app.core.ui`, and `com.example.app.feature.home` resolve to `com.example.app`.
 
@@ -77,7 +96,7 @@ python -m unittest -v
 Run a syntax check:
 
 ```bash
-python -m py_compile rename_android.py cleanup_empty_dirs.py test_rename_android.py test_cleanup_empty_dirs.py
+python -m py_compile android_project.py rename_android.py cleanup_empty_dirs.py test_rename_android.py test_cleanup_empty_dirs.py
 ```
 
 ## Cleaning Empty Directories
@@ -90,10 +109,23 @@ Use the standalone cleanup tool to preview empty Java/Kotlin source directories:
 python cleanup_empty_dirs.py --project C:\path\to\AndroidProject
 ```
 
+Preview as machine-readable JSON:
+
+```bash
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject --json
+```
+
 Delete the reported empty directories:
 
 ```bash
 python cleanup_empty_dirs.py --project C:\path\to\AndroidProject --apply
+```
+
+If old package directories are kept only because they contain editor backup files ending with `~`, preview and delete those backup files explicitly:
+
+```bash
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject --delete-backup-files
+python cleanup_empty_dirs.py --project C:\path\to\AndroidProject --delete-backup-files --apply
 ```
 
 The cleanup tool only scans `src/*/java` and `src/*/kotlin` under Android modules. It does not touch `res`, `build`, `.gradle`, `.idea`, or unrelated project directories. To keep an empty directory, place a file such as `.gitkeep` inside it.

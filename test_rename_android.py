@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -134,6 +137,56 @@ val name = "com.old.app.Feature"
                 {"build.gradle.kts", "AndroidManifest.xml", "activity_main.xml", "MainActivity.kt"},
             )
 
+    def test_main_json_dry_run_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            app = root / "app"
+            source = app / "src" / "main" / "kotlin" / "com" / "old" / "app"
+            source.mkdir(parents=True)
+            (app / "build.gradle.kts").write_text(
+                'plugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
+                encoding="utf-8",
+            )
+            (source / "MainActivity.kt").write_text("package com.old.app\n", encoding="utf-8")
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = tool.main(
+                    [
+                        "--project",
+                        str(root),
+                        "--new-package",
+                        "com.renamed.app",
+                        "--json",
+                    ]
+                )
+
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(payload["status"], "success")
+            self.assertEqual(payload["mode"], "dry-run")
+            self.assertEqual(payload["old_package"], "com.old.app")
+            self.assertEqual(payload["new_package"], "com.renamed.app")
+            self.assertEqual(payload["modules"], ["app"])
+            self.assertEqual(
+                payload["files_to_modify"],
+                [
+                    str(Path("app") / "build.gradle.kts"),
+                    str(Path("app") / "src" / "main" / "kotlin" / "com" / "old" / "app" / "MainActivity.kt"),
+                ],
+            )
+            self.assertEqual(
+                payload["dir_moves"],
+                [
+                    {
+                        "source": str(Path("app") / "src" / "main" / "kotlin" / "com" / "old" / "app"),
+                        "target": str(Path("app") / "src" / "main" / "kotlin" / "com" / "renamed" / "app"),
+                    }
+                ],
+            )
+            self.assertEqual(payload["skipped"], [])
+
     def test_build_plan_scans_multiple_source_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -237,6 +290,55 @@ val name = "com.old.app.Feature"
         candidates = tool.collect_package_candidates(modules)
         with self.assertRaises(tool.RenameError):
             tool.choose_old_package(candidates)
+
+    def test_main_package_inference_error_text_includes_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            for module_name, package in (("app", "com.one.app"), ("feature", "com.two.feature")):
+                module = root / module_name
+                module.mkdir()
+                (module / "build.gradle.kts").write_text(
+                    f'plugins {{ id("com.android.library") }}\n\nandroid {{ namespace = "{package}" }}\n',
+                    encoding="utf-8",
+                )
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = tool.main(["--project", str(root), "--new-package", "com.renamed.app"])
+
+            text = stderr.getvalue()
+            self.assertEqual(code, 2)
+            self.assertIn("Unable to infer old package name", text)
+            self.assertIn("namespace: 2", text)
+            self.assertIn("com.one.app", text)
+            self.assertIn("com.two.feature", text)
+            self.assertIn("--old-package", text)
+
+    def test_main_package_inference_error_json_includes_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            for module_name, package in (("app", "com.one.app"), ("feature", "com.two.feature")):
+                module = root / module_name
+                module.mkdir()
+                (module / "build.gradle.kts").write_text(
+                    f'plugins {{ id("com.android.library") }}\n\nandroid {{ namespace = "{package}" }}\n',
+                    encoding="utf-8",
+                )
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = tool.main(["--project", str(root), "--new-package", "com.renamed.app", "--json"])
+
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(code, 2)
+            self.assertEqual(payload["status"], "error")
+            self.assertEqual(payload["code"], "package_inference_failed")
+            self.assertEqual(
+                payload["details"]["package_candidates"]["namespace"],
+                ["com.one.app", "com.two.feature"],
+            )
 
     def test_infers_shared_root_from_multi_module_namespaces(self):
         candidates = {
