@@ -62,6 +62,46 @@ class CleanupEmptyDirsTests(unittest.TestCase):
         self.assertTrue(source_root.exists())
         self.assertNotIn(source_root, deleted)
 
+    def test_finds_source_roots_across_source_sets(self):
+        root = self.create_project()
+        expected_roots = {
+            root / "app" / "src" / "main" / "java",
+            root / "app" / "src" / "main" / "kotlin",
+            root / "app" / "src" / "debug" / "java",
+            root / "app" / "src" / "debug" / "kotlin",
+            root / "app" / "src" / "androidTest" / "java",
+            root / "app" / "src" / "androidTest" / "kotlin",
+        }
+        for source_root in expected_roots:
+            (source_root / "com" / "example" / "empty").mkdir(parents=True)
+
+        _, _, source_roots, empty_dirs = tool.build_cleanup_plan(root)
+
+        self.assertEqual(expected_roots, set(source_roots))
+        self.assertTrue({source_root / "com" / "example" / "empty" for source_root in expected_roots}.issubset(empty_dirs))
+
+    def test_cleanup_does_not_cross_each_source_root(self):
+        root = self.create_project()
+        source_roots = [
+            root / "app" / "src" / "main" / "java",
+            root / "app" / "src" / "debug" / "kotlin",
+            root / "app" / "src" / "androidTest" / "java",
+        ]
+        empty_dirs = []
+        for source_root in source_roots:
+            empty = source_root / "com"
+            empty.mkdir(parents=True)
+            empty_dirs.append(empty)
+
+        _, _, found_source_roots, collected_empty_dirs = tool.build_cleanup_plan(root)
+        deleted = tool.apply_cleanup(collected_empty_dirs, found_source_roots)
+
+        for source_root, empty in zip(source_roots, empty_dirs):
+            self.assertIn(source_root, found_source_roots)
+            self.assertFalse(empty.exists())
+            self.assertTrue(source_root.exists())
+            self.assertNotIn(source_root, deleted)
+
     def test_dry_run_does_not_modify_disk(self):
         root = self.create_project()
         empty = root / "app" / "src" / "main" / "java" / "com" / "example" / "one"

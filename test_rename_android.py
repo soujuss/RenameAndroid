@@ -134,6 +134,102 @@ val name = "com.old.app.Feature"
                 {"build.gradle.kts", "AndroidManifest.xml", "activity_main.xml", "MainActivity.kt"},
             )
 
+    def test_build_plan_scans_multiple_source_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE)
+            app = root / "app"
+            (app / "src" / "main" / "kotlin" / "com" / "old" / "app").mkdir(parents=True)
+            (app / "src" / "debug" / "java" / "com" / "old" / "app").mkdir(parents=True)
+            (app / "src" / "androidTest" / "kotlin" / "com" / "old" / "app").mkdir(parents=True)
+            (app / "build.gradle.kts").write_text(
+                'plugins { id("com.android.application") }\n\nandroid { namespace = "com.old.app" }\n',
+                encoding="utf-8",
+            )
+
+            source_files = {
+                "MainActivity.kt": app / "src" / "main" / "kotlin" / "com" / "old" / "app" / "MainActivity.kt",
+                "DebugOnly.java": app / "src" / "debug" / "java" / "com" / "old" / "app" / "DebugOnly.java",
+                "MainActivityTest.kt": app
+                / "src"
+                / "androidTest"
+                / "kotlin"
+                / "com"
+                / "old"
+                / "app"
+                / "MainActivityTest.kt",
+            }
+            for path in source_files.values():
+                path.write_text("package com.old.app\n", encoding="utf-8")
+
+            manifests = {
+                "main_manifest": app / "src" / "main" / "AndroidManifest.xml",
+                "debug_manifest": app / "src" / "debug" / "AndroidManifest.xml",
+                "android_test_manifest": app / "src" / "androidTest" / "AndroidManifest.xml",
+            }
+            for manifest in manifests.values():
+                manifest.write_text('<manifest><application android:name="com.old.app.App"/></manifest>', encoding="utf-8")
+
+            main_layout = app / "src" / "main" / "res" / "layout" / "activity_main.xml"
+            debug_layout = app / "src" / "debug" / "res" / "layout" / "debug.xml"
+            test_layout = app / "src" / "androidTest" / "res" / "layout" / "test.xml"
+            for layout in (main_layout, debug_layout, test_layout):
+                layout.parent.mkdir(parents=True)
+                layout.write_text('<fragment android:name="com.old.app.feature.home.HomeFragment" />', encoding="utf-8")
+
+            plan = tool.build_plan(root, None, "com.renamed.app")
+
+            self.assertEqual(
+                {(move.source.parent.parent.parent.name, move.source.parent.parent.parent.parent.name) for move in plan.dir_moves},
+                {("kotlin", "main"), ("java", "debug"), ("kotlin", "androidTest")},
+            )
+            expected_changed_paths = {
+                path.relative_to(root)
+                for path in (
+                    *source_files.values(),
+                    *manifests.values(),
+                    main_layout,
+                    debug_layout,
+                    test_layout,
+                    app / "build.gradle.kts",
+                )
+            }
+            self.assertEqual(
+                expected_changed_paths,
+                {change.path.relative_to(root) for change in plan.file_changes},
+            )
+
+    def test_manifest_replaces_common_android_class_references(self):
+        text = """
+<manifest package="com.old.app">
+    <application android:name="com.old.app.App">
+        <provider
+            android:name="com.old.app.data.AppProvider"
+            android:authorities="com.old.app.provider" />
+    </application>
+</manifest>
+"""
+        after = tool.replace_manifest_package(text, "com.old.app", "com.new.app")
+
+        self.assertIn('package="com.new.app"', after)
+        self.assertIn('android:name="com.new.app.App"', after)
+        self.assertIn('android:name="com.new.app.data.AppProvider"', after)
+        self.assertIn('android:authorities="com.new.app.provider"', after)
+
+    def test_resource_xml_replaces_fragment_provider_and_custom_view_refs(self):
+        text = """
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+    <com.old.app.core.ui.widget.AppToolbar />
+    <fragment android:name="com.old.app.feature.home.HomeFragment" />
+    <provider android:name="com.old.app.data.AppProvider" />
+</LinearLayout>
+"""
+        after = tool.replace_resource_xml_package_refs(text, "com.old.app", "com.new.app")
+
+        self.assertIn("<com.new.app.core.ui.widget.AppToolbar", after)
+        self.assertIn('android:name="com.new.app.feature.home.HomeFragment"', after)
+        self.assertIn('android:name="com.new.app.data.AppProvider"', after)
+
     def test_ambiguous_old_package_stops(self):
         modules = [
             tool.AndroidModule(Path("app"), Path("app/build.gradle"), "android { namespace 'com.one.app'\n namespace 'com.two.app' }")
@@ -155,6 +251,19 @@ val name = "com.old.app.Feature"
             "source path": set(),
         }
         self.assertEqual(tool.choose_old_package(candidates), "com.sword.atlas")
+
+    def test_infers_shared_source_path_parent_without_root_package_file(self):
+        candidates = {
+            "namespace": set(),
+            "applicationId": set(),
+            "manifest package": set(),
+            "source path": {
+                "com.old.app.feature",
+                "com.old.app.feature.home",
+                "com.old.app.feature.detail",
+            },
+        }
+        self.assertEqual(tool.choose_old_package(candidates), "com.old.app.feature")
 
 
 if __name__ == "__main__":
